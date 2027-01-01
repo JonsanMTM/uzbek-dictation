@@ -1,41 +1,40 @@
 # 🎙️ RubaiSTT Dictation — O'zbekcha ovozli yozuv (macOS)
 
-Istalgan ilovada (Telegram, Messages, brauzer, hujjat — qayerda kursor bo'lsa) **⌃⌥D** bosib o'zbekcha gapiring — matn avtomatik o'sha joyga lotin alifbosida yoziladi.
+Istalgan ilovada (Telegram, Messages, brauzer, hujjat — qayerda kursor bo'lsa) **⌃⌥D** bosib o'zbekcha gapiring — matn avtomatik o'sha joyga lotin alifbosida (eski yoki yangi — o'zingiz tanlaysiz) yoziladi.
 
 macOS'ning o'rnatilgan diktovkasi kabi, lekin **o'zbek tili uchun maxsus**, **butunlay oflayn** (internetsiz), va **bepul**.
 
-> System-wide Uzbek speech-to-text dictation for macOS. Press **⌃⌥D** anywhere, speak Uzbek, and the transcribed text is typed into the focused field. Powered by the [rubaiSTT](https://huggingface.co/islomov/rubaistt_v2_medium) model running locally via [whisper.cpp](https://github.com/ggml-org/whisper.cpp) with Metal acceleration. Fully offline.
+> System-wide Uzbek speech-to-text dictation for macOS. Press **⌃⌥D** anywhere, speak Uzbek, and the transcribed text is typed into the focused field. Powered by the Uzbek [TinyASR](https://github.com/dkaraush/tinyasr) model running locally on the CPU. Press **⌃⌥A** to switch between the old (sh, o') and new (ş, ö) Latin alphabets. Fully offline.
 
 ---
 
 ## ✨ Xususiyatlar / Features
 
 - 🌐 **Tizim bo'ylab** — istalgan ilovada ishlaydi (global hotkey **⌃⌥D**)
-- 🇺🇿 **O'zbek tiliga maxsus** — `rubaiSTT v2 medium` modeli, lotin alifbosi
-- ⚡ **Metal tezlashtirish** — Apple Silicon GPU'da tez ishlaydi
+- 🔤 **Ikki alifbo** — eski (`sh, ch, o', g'`) va yangi (`ş, ç, ö, ğ`), **⌃⌥A** bilan almashadi
+- ⚡ **Tez** — matn gapirish bilan birga, o'rtacha ~0,2 soniya kechikib chiqadi
 - 🔌 **To'liq oflayn** — hech qanday server/internet kerak emas, ovoz qurilmangizdan chiqmaydi
-- 🪶 **Yengil** — menyu-bar ilovasi; model 3 daqiqa ishlatilmasa RAM'dan bo'shaydi
+- 🪶 **Yengil** — model ~40 MB; 3 daqiqa ishlatilmasa RAM'dan bo'shaydi
 
 ## 📋 Talablar / Requirements
 
 - macOS 13+ (**Apple Silicon** — M1/M2/M3/M4/M5)
-- [Homebrew](https://brew.sh)
 - Xcode Command Line Tools (`xcode-select --install`)
-- ~1 GB disk (model ~820 MB, q8_0)
+- ~50 MB disk
 
 ## 🚀 O'rnatish / Install
 
 ```bash
-git clone https://github.com/MuhammadMirrr/uzbek-dictation.git
+git clone https://github.com/JonsanMTM/uzbek-dictation.git
 cd uzbek-dictation
 ./setup.sh
 ```
 
-`setup.sh` avtomatik: kerakli vositalarni o'rnatadi → whisper.cpp'ni Metal bilan build qiladi → modelni yuklaydi → ilovani build qilib o'rnatadi → login'da avto-ishga tushishni sozlaydi.
+`setup.sh` avtomatik: modelni yuklaydi → ilovani build qilib o'rnatadi → login'da avto-ishga tushishni sozlaydi.
 
 ### Oxirgi qadam — Accessibility ruxsati
 
-Matn avtomatik joylashishi uchun (⌘V yuborish) bir marta ruxsat bering:
+Matn avtomatik yozilishi va ⌃⌥ ni bosib turish ishlashi uchun bir marta ruxsat bering:
 
 1. **System Settings → Privacy & Security → Accessibility**
 2. **"RubaiSTT Dictation"** ni qo'shing (`+`) va **yoqing** ✅
@@ -45,30 +44,31 @@ Birinchi yozishda **mikrofon** ruxsati ham so'raladi — ruxsat bering.
 ## 🎯 Ishlatish / Usage
 
 1. Istalgan joyda kursorni yozish maydoniga qo'ying
-2. **⌃⌥D** bosing → 🔴 gapiring → **⌃⌥D** yana bosing
-3. Matn o'sha joyga yoziladi
+2. **⌃⌥ (Control+Option) ni bosib turib gapiring** — matn gapirayotganingizda yoziladi, qo'yib yuborsangiz tugaydi
+3. Yoki qo'lsiz: **⌃⌥D** bosing → 🔴 gapiring → **⌃⌥D** yana bosing
 
-Menyu-bardagi 🎙️ ikonadan ham boshqarish mumkin.
+Model oxirgi so'zlarni aniqlashtirib, o'zi tuzatib boradi. Shu payt sichqonchani bossangiz yoki o'zingiz yozsangiz, avvalgi matnga qaytib tegmaydi.
+
+Alifboni **⌃⌥A** yoki menyu-bardagi 🎙️ ikonadan almashtiring. Yozish paytida ham almashtirsa bo'ladi; tanlov eslab qolinadi.
 
 ## ⚠️ Eslatma / Notes
 
 - Ilova **ad-hoc imzolangan** (Apple Developer sertifikati yo'q). Shuning uchun manbadan build qilinadi — `setup.sh` lokal build qiladi, Gatekeeper bloklamaydi.
-- Faqat **Apple Silicon** (Metal). Intel Mac'lar sinalmagan.
+- Faqat **Apple Silicon** (kutubxona arm64 uchun yig'ilgan). Intel Mac'lar sinalmagan.
 
 ## 🛠 Texnik tafsilotlar
 
-- **Model:** [`islomov/rubaistt_v2_medium`](https://huggingface.co/islomov/rubaistt_v2_medium) → ggml **q8_0** (8-bit) ga siqilgan — ~820 MB, ~700 MB kamroq RAM, aniqlik deyarli o'zgarmaydi
-- **Inference:** whisper.cpp + Metal, beam search (maksimal aniqlik)
-- **Til:** `uz`, lotin alifbosi
+- **Model:** [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) `uz` (INT4 Zipformer), tinish belgilari va bosh harflar bilan
+- **Inference:** `vendor/tinyasr/libtinyasr.a` (CPU, commit `82df8aa`). Yangilash: `scripts/build_tinyasr.sh` (Rust'ni vaqtincha yuklab, oxirida o'chiradi)
+- **Alifbo:** model yangi alifboda yozadi, eskisiga `src/engine.swift` o'giradi
 - **UI:** Swift / AppKit, menyu-bar (LSUIElement), global hotkey Carbon orqali
-- **Matn kiritish:** clipboard + ⌘V (CGEvent) — Accessibility ruxsati kerak
+- **Matn kiritish:** jonli, klaviatura hodisalari (CGEvent) orqali — Accessibility ruxsati kerak
 
 ## 📄 Litsenziya
 
-MIT (`LICENSE`). Model va whisper.cpp o'z litsenziyalari ostida.
+MIT (`LICENSE`). TinyASR (kutubxona va model) — Apache 2.0 (`vendor/tinyasr/LICENSE`), Silero VAD — MIT.
 
 ## 🙏 Minnatdorchilik
 
-- [rubaiSTT](https://huggingface.co/islomov/rubaistt_v2_medium) — Sardor Islomov (o'zbek STT modeli)
-- [whisper.cpp](https://github.com/ggml-org/whisper.cpp) — Georgi Gerganov
-- [OpenAI Whisper](https://github.com/openai/whisper)
+- [TinyASR](https://github.com/dkaraush/tinyasr) va o'zbekcha modelga hissa qo'shgan [kotib.ai](https://kotib.ai/)
+- [Silero VAD](https://github.com/snakers4/silero-vad)

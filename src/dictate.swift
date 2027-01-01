@@ -4,104 +4,85 @@ import AppKit
 import Carbon.HIToolbox
 import ApplicationServices
 
-// MARK: - Whisper (rubaiSTT) yadrosi
-
-final class Whisper {
-    static let shared = Whisper()
-    private var loaded = false
-    private let q = DispatchQueue(label: "rubai.whisper")
-
-    private func modelPath() -> String? {
-        if let p = Bundle.main.path(forResource: "ggml-rubaistt", ofType: "bin") { return p }
-        let fb = NSHomeDirectory() + "/rubai-stt/models/ggml-rubaistt.bin"
-        return FileManager.default.fileExists(atPath: fb) ? fb : nil
-    }
-
-    func transcribe(_ samples: [Float], done: @escaping (String) -> Void) {
-        q.async {
-            if !self.loaded {
-                guard let mp = self.modelPath(), rubai_load(mp) == 0 else {
-                    DispatchQueue.main.async { done("") }; return
-                }
-                self.loaded = true
-            }
-            let threads = Int32(max(4, ProcessInfo.processInfo.activeProcessorCount - 2))
-            var text = ""
-            samples.withUnsafeBufferPointer { buf in
-                if let c = rubai_transcribe(buf.baseAddress, Int32(buf.count), threads) {
-                    text = String(cString: c).trimmingCharacters(in: .whitespacesAndNewlines)
-                    rubai_free_str(c)
-                }
-            }
-            DispatchQueue.main.async { done(text) }
-        }
-    }
-
-    func unload() { q.async { if self.loaded { rubai_unload(); self.loaded = false } } }
-    var isLoaded: Bool { loaded }
-}
-
 // MARK: - Mikrofon (16kHz mono float32)
 
-final class Recorder {
-    private var engine = AVAudioEngine()
-    private var converter: AVAudioConverter?
-    private let target = AVAudioFormat(commonFormat: .pcmFormatFloat32,
-                                       sampleRate: 16000, channels: 1, interleaved: false)!
-    private var samples: [Float] = []
-    private let lock = NSLock()
+// AVAudioEngine o'rniga AVCaptureSession: audio qurilma almashganda/uzilganda
+// AVAudioEngine.inputNode asosiy oqimni cheksiz qotirib qo'yardi.
+final class Recorder: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
+    private var session: AVCaptureSession?
+    private let sessionQ = DispatchQueue(label: "rubai.capture.session")
+    private let sampleQ = DispatchQueue(label: "rubai.capture.samples")
+    var onChunk: (([Float]) -> Void)?          // sampleQ ichida chaqiriladi; start() dan oldin beriladi
+    // Quyidagilar faqat asosiy oqimda o'zgaradi
     private(set) var isRecording = false
+    private(set) var isBusy = false            // ishga tushish / to'xtash jarayonida
 
     func start(_ cb: @escaping (Bool) -> Void) {
+        isBusy = true
+        let finish: (Bool) -> Void = { ok in
+            DispatchQueue.main.async {
+                self.isBusy = false
+                self.isRecording = ok
+                cb(ok)
+            }
+        }
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
-        case .authorized: cb(begin())
+        case .authorized: sessionQ.async { finish(self.begin()) }
         case .notDetermined:
             AVCaptureDevice.requestAccess(for: .audio) { ok in
-                DispatchQueue.main.async { cb(ok ? self.begin() : false) }
+                self.sessionQ.async { finish(ok && self.begin()) }
             }
-        default: cb(false)
+        default: finish(false)
         }
     }
 
     private func begin() -> Bool {
-        lock.lock(); samples.removeAll(keepingCapacity: true); lock.unlock()
-        // Har yozishda YANGI engine — login'da/qurilma o'zgarganda qotib qolgan
-        // (jim, "musiqa") holatdan saqlaydi.
-        engine = AVAudioEngine()
-        let input = engine.inputNode
-        let hw = input.outputFormat(forBus: 0)
-        guard hw.sampleRate > 0 else { return false }
-        converter = AVAudioConverter(from: hw, to: target)
-        input.installTap(onBus: 0, bufferSize: 4096, format: hw) { [weak self] buf, _ in
-            guard let self = self, let conv = self.converter else { return }
-            let ratio = self.target.sampleRate / hw.sampleRate
-            let cap = AVAudioFrameCount(Double(buf.frameLength) * ratio) + 1024
-            guard let out = AVAudioPCMBuffer(pcmFormat: self.target, frameCapacity: cap) else { return }
-            var fed = false; var err: NSError?
-            conv.convert(to: out, error: &err) { _, s in
-                if fed { s.pointee = .noDataNow; return nil }
-                fed = true; s.pointee = .haveData; return buf
-            }
-            if let ch = out.floatChannelData {
-                let n = Int(out.frameLength)
-                self.lock.lock()
-                self.samples.append(contentsOf: UnsafeBufferPointer(start: ch[0], count: n))
-                self.lock.unlock()
-            }
-        }
-        engine.prepare()
-        do { try engine.start() } catch { return false }
-        isRecording = true
+        // Har yozishda yangi sessiya — hozirgi standart mikrofon olinadi
+        guard let dev = AVCaptureDevice.default(for: .audio),
+              let input = try? AVCaptureDeviceInput(device: dev) else { return false }
+        let s = AVCaptureSession()
+        let out = AVCaptureAudioDataOutput()
+        out.audioSettings = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: 16000,
+            AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 32,
+            AVLinearPCMIsFloatKey: true,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false,
+        ]
+        guard s.canAddInput(input), s.canAddOutput(out) else { return false }
+        s.addInput(input)
+        s.addOutput(out)
+        out.setSampleBufferDelegate(self, queue: sampleQ)
+        s.startRunning()
+        guard s.isRunning else { return false }
+        session = s
         return true
     }
 
-    func stop() -> [Float] {
-        guard isRecording else { return [] }
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+    func captureOutput(_ output: AVCaptureOutput, didOutput sb: CMSampleBuffer,
+                       from connection: AVCaptureConnection) {
+        guard let block = CMSampleBufferGetDataBuffer(sb) else { return }
+        let n = CMBlockBufferGetDataLength(block) / MemoryLayout<Float>.size
+        guard n > 0 else { return }
+        var chunk = [Float](repeating: 0, count: n)
+        let st = CMBlockBufferCopyDataBytes(block, atOffset: 0,
+                                            dataLength: n * MemoryLayout<Float>.size,
+                                            destination: &chunk)
+        if st == kCMBlockBufferNoErr { onChunk?(chunk) }
+    }
+
+    func stop(_ cb: @escaping () -> Void) {
+        guard isRecording else { cb(); return }
         isRecording = false
-        lock.lock(); let s = samples; lock.unlock()
-        return s
+        isBusy = true
+        sessionQ.async {
+            self.session?.stopRunning()
+            self.session = nil
+            self.sampleQ.sync {}                   // oxirgi bo'laklar yetib borsin
+            DispatchQueue.main.async { self.isBusy = false; cb() }
+        }
     }
 }
 
@@ -166,54 +147,104 @@ final class Overlay {
     func hide() { panel?.orderOut(nil) }
 }
 
-// MARK: - Matnni faol input'ga kiritish (clipboard + ⌘V)
+// MARK: - Matnni kursor turgan joyga jonli yozish
 
-enum Inserter {
-    static func insert(_ text: String) {
-        NSLog("[rubai] insert: len=\(text.count) AXTrusted=\(AXIsProcessTrusted())")
-        guard !text.isEmpty else { NSLog("[rubai] insert: matn bo'sh, to'xtatildi"); return }
-        let pb = NSPasteboard.general
-        let old = pb.string(forType: .string)
-        pb.clearContents()
-        pb.setString(text, forType: .string)
-        // ⌘V yuborish (Accessibility ruxsati kerak)
-        let src = CGEventSource(stateID: .combinedSessionState)
-        let vKey: CGKeyCode = 9 // 'v'
-        let down = CGEvent(keyboardEventSource: src, virtualKey: vKey, keyDown: true)
-        down?.flags = .maskCommand
-        let up = CGEvent(keyboardEventSource: src, virtualKey: vKey, keyDown: false)
-        up?.flags = .maskCommand
-        down?.post(tap: .cgAnnotatedSessionEventTap)
-        up?.post(tap: .cgAnnotatedSessionEventTap)
-        NSLog("[rubai] ⌘V yuborildi (down=\(down != nil) up=\(up != nil))")
-        // eski clipboard'ni qaytarish
-        if let old = old {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                pb.clearContents(); pb.setString(old, forType: .string)
+/// Matnni klaviatura hodisalari bilan yozadi va model fikrini o'zgartirsa, oxirini o'chirib tuzatadi.
+/// Foydalanuvchi aralashsa (bosdi, yozdi, oynani almashtirdi) avvalgi matnga qaytib tegmaydi.
+final class Typist {
+    static let marker: Int64 = 0x52535454          // o'zimiz yuborgan hodisalar belgisi
+    private let q = DispatchQueue(label: "rubai.typist", qos: .userInteractive)
+    private let source: CGEventSource? = {
+        // privateState: bosib turilgan ⌃⌥ yozilayotgan harflarga qo'shilmaydi
+        let s = CGEventSource(stateID: .privateState)
+        s?.localEventsSuppressionInterval = 0
+        return s
+    }()
+    private var typed = ""                         // tuzatish mumkin bo'lgan matn
+    private var skip = 0                           // "muzlatilgan" so'zlar soni
+    private var count = 0                          // hozirgacha yozilgan so'zlar
+
+    func reset() { typed = ""; skip = 0; count = 0 }
+
+    func freeze() {
+        guard count > skip else { return }
+        skip = count; typed = ""
+    }
+
+    func set(_ words: [String]) {
+        let rest = words.dropFirst(skip).joined(separator: " ")
+        let target = skip > 0 && !rest.isEmpty ? " " + rest : rest
+        count = max(words.count, skip)
+        let edit = Typist.edit(from: typed, to: target)
+        typed = target
+        send(delete: edit.delete, insert: edit.insert)
+    }
+
+    /// Keyingi gap yopishib qolmasligi uchun oxirida bo'sh joy
+    func finish() { send(delete: 0, insert: " "); reset() }
+
+    static func edit(from old: String, to new: String) -> (delete: Int, insert: String) {
+        let common = zip(old, new).prefix { $0 == $1 }.count
+        return (old.count - common, String(new.dropFirst(common)))
+    }
+
+    private func send(delete: Int, insert: String) {
+        guard delete > 0 || !insert.isEmpty else { return }
+        q.async {
+            for _ in 0..<delete { self.key(CGKeyCode(kVK_Delete), nil) }
+            var part: [UniChar] = []               // bitta hodisaga ko'pi bilan 20 ta UTF-16 belgi
+            for c in insert {
+                let u = Array(String(c).utf16)
+                if part.count + u.count > 20 { self.key(0, part); part = [] }
+                part += u
             }
+            if !part.isEmpty { self.key(0, part) }
         }
+    }
+
+    private func key(_ code: CGKeyCode, _ text: [UniChar]?) {
+        for down in [true, false] {
+            guard let e = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else { return }
+            if let t = text { e.keyboardSetUnicodeString(stringLength: t.count, unicodeString: t) }
+            e.flags = []
+            e.setIntegerValueField(.eventSourceUserData, value: Typist.marker)
+            e.post(tap: .cgAnnotatedSessionEventTap)
+        }
+        usleep(1500)                               // ba'zi ilovalar juda tez hodisalarni tashlab yuboradi
     }
 }
 
 // MARK: - Global hotkey (Carbon) -> Notification
 
-extension Notification.Name { static let rubaiHotkey = Notification.Name("rubaiHotkey") }
+extension Notification.Name {
+    static let rubaiHotkey = Notification.Name("rubaiHotkey")
+    static let rubaiAlphabet = Notification.Name("rubaiAlphabet")
+}
+
+private enum HotKeyID { static let dictate: UInt32 = 1, alphabet: UInt32 = 2 }
 
 private func hotkeyHandler(_ next: EventHandlerCallRef?, _ event: EventRef?, _ ud: UnsafeMutableRawPointer?) -> OSStatus {
-    NotificationCenter.default.post(name: .rubaiHotkey, object: nil)
+    var id = EventHotKeyID()
+    GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                      nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
+    NotificationCenter.default.post(name: id.id == HotKeyID.alphabet ? .rubaiAlphabet : .rubaiHotkey, object: nil)
     return noErr
 }
 
 final class HotKey {
-    private var ref: EventHotKeyRef?
+    private var refs: [EventHotKeyRef?] = []
     func register() {
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         let s1 = InstallEventHandler(GetApplicationEventTarget(), hotkeyHandler, 1, &spec, nil, nil)
-        let id = EventHotKeyID(signature: OSType(0x52535454), id: 1) // 'RSTT'
-        // ⌃⌥D
-        let s2 = RegisterEventHotKey(UInt32(kVK_ANSI_D), UInt32(controlKey | optionKey), id,
-                            GetApplicationEventTarget(), 0, &ref)
-        NSLog("[rubai] hotkey register: handler=\(s1) hotkey=\(s2) (0 = OK)")
+        // ⌃⌥D — diktovka, ⌃⌥A — alifboni almashtirish
+        for (key, num) in [(kVK_ANSI_D, HotKeyID.dictate), (kVK_ANSI_A, HotKeyID.alphabet)] {
+            var ref: EventHotKeyRef?
+            let id = EventHotKeyID(signature: OSType(0x52535454), id: num) // 'RSTT'
+            let s2 = RegisterEventHotKey(UInt32(key), UInt32(controlKey | optionKey), id,
+                                         GetApplicationEventTarget(), 0, &ref)
+            refs.append(ref)
+            NSLog("[rubai] hotkey \(num) register: handler=\(s1) hotkey=\(s2) (0 = OK)")
+        }
     }
 }
 
@@ -226,64 +257,224 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let hotkey = HotKey()
     private var idleTimer: Timer?
 
+    private enum Phase { case idle, starting, recording, finishing }
+    private var phase = Phase.idle
+    private var held = false                   // ⌃⌥ bosib turib yozilyapti
+    private var stopRequested = false          // mikrofon ochilguncha qo'yib yuborildi
+    private var holdTimer: Timer?              // ⌃⌥ bosildi, lekin hali boshlanmadi
+    private var releaseTimer: Timer?
+    private var live = LiveText()
+    private let typist = Typist()
+    private var canType = false
+    private var alphabetItems: [NSMenuItem] = []
+    private var overlayToken = 0               // eskirgan "yashirish" yangi xabarni o'chirmasligi uchun
+
     func applicationDidFinishLaunching(_ n: Notification) {
         NSApp.setActivationPolicy(.accessory) // menu-bar (Dock'da yo'q)
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.button?.image = NSImage(systemSymbolName: "mic.fill", accessibilityDescription: "rubaiSTT")
+        statusItem.button?.image = NSImage(systemSymbolName: "mic.fill", accessibilityDescription: "Diktovka")
         let menu = NSMenu()
-        menu.addItem(NSMenuItem(title: "Diktovka  (⌃⌥D)", action: #selector(toggle), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Diktovka  (⌃⌥D yoki ⌃⌥ bosib turing)", action: #selector(toggle), keyEquivalent: ""))
+        menu.addItem(.separator())
+        for a in Alphabet.allCases {
+            let item = NSMenuItem(title: a.title, action: #selector(pickAlphabet(_:)), keyEquivalent: "")
+            item.representedObject = a.rawValue
+            alphabetItems.append(item)
+            menu.addItem(item)
+        }
+        menu.addItem(NSMenuItem(title: "Alifboni almashtirish  (⌃⌥A)", action: #selector(switchAlphabet), keyEquivalent: ""))
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Accessibility ruxsatini ochish", action: #selector(openAX), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Chiqish", action: #selector(quit), keyEquivalent: "q"))
         statusItem.menu = menu
+        setAlphabet(.current)
 
         hotkey.register()
         NotificationCenter.default.addObserver(self, selector: #selector(toggle), name: .rubaiHotkey, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(switchAlphabet), name: .rubaiAlphabet, object: nil)
 
         // Accessibility tekshiruvi (kerak bo'lsa so'raydi)
         let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(opts)
+        installMonitors()
+    }
+
+    // MARK: ⌃⌥ ni bosib turish
+
+    /// Global kuzatuv faqat Accessibility ruxsati bilan ishlaydi — ruxsat berilguncha kutamiz.
+    private func installMonitors() {
+        guard AXIsProcessTrusted() else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.installMonitors() }
+            return
+        }
+        NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] e in self?.flagsChanged(e.modifierFlags) }
+        NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { [weak self] e in
+            if e.cgEvent?.getIntegerValueField(.eventSourceUserData) == Typist.marker { return }
+            self?.holdTimer?.invalidate()          // ⌃⌥ + boshqa tugma: bu diktovka emas
+            self?.typist.freeze()
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
+                                                          object: nil, queue: .main) { [weak self] _ in self?.typist.freeze() }
+        NSLog("[rubai] klaviatura kuzatuvi yoqildi")
+    }
+
+    private func flagsChanged(_ flags: NSEvent.ModifierFlags) {
+        holdTimer?.invalidate()
+        guard phase == .idle,
+              flags.intersection([.control, .option, .command, .shift, .function]) == [.control, .option] else { return }
+        // Qisqa kutish: ⌃⌥D, ⌃⌥A va boshqa ilovalarning ⌃⌥ tugmalariga xalaqit bermaslik uchun
+        holdTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: false) { [weak self] _ in
+            guard let self = self, self.phase == .idle, self.keysHeld else { return }
+            self.begin(held: true)
+            self.releaseTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] t in
+                guard let self = self, self.held else { t.invalidate(); return }
+                if !self.keysHeld { t.invalidate(); self.stop() }
+            }
+        }
+    }
+
+    /// Klaviaturadagi haqiqiy holat (o'zimiz yuborgan hodisalar ta'sir qilmaydi)
+    private var keysHeld: Bool {
+        CGEventSource.flagsState(.hidSystemState).isSuperset(of: [.maskControl, .maskAlternate])
     }
 
     @objc private func openAX() {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }
 
+    private func setAlphabet(_ a: Alphabet) {
+        Alphabet.current = a
+        for item in alphabetItems { item.state = item.representedObject as? String == a.rawValue ? .on : .off }
+    }
+
+    @objc private func pickAlphabet(_ item: NSMenuItem) {
+        guard let raw = item.representedObject as? String, let a = Alphabet(rawValue: raw) else { return }
+        setAlphabet(a)
+        alphabetChanged()
+    }
+
+    // Yozish paytida ham ishlaydi: shu sessiyada yozilgan matn ham yangi tanlovga o'giriladi
+    @objc private func switchAlphabet() {
+        holdTimer?.invalidate()
+        setAlphabet(Alphabet.current.other)
+        alphabetChanged()
+    }
+
+    private func alphabetChanged() {
+        switch phase {
+        case .idle: flash("Alifbo — \(Alphabet.current.short)")
+        case .recording: showRecording(); typeLive()
+        default: break
+        }
+    }
+
+    private func typeLive() {
+        if canType { typist.set(live.words.map(Alphabet.current.apply)) }
+    }
+
+    private func showRecording() { show("Yozilmoqda… (\(Alphabet.current.short))", recording: true) }
+
+    private func show(_ text: String, recording: Bool) {
+        overlayToken += 1
+        overlay.show(text, recording: recording)
+    }
+
+    private func flash(_ text: String, seconds: Double = 1.5) {
+        show(text, recording: false)
+        let token = overlayToken
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+            if self?.overlayToken == token { self?.overlay.hide() }
+        }
+    }
+
     @objc private func toggle() {
-        NSLog("[rubai] toggle fired, isRecording=\(rec.isRecording)")
-        if rec.isRecording {
-            let samples = rec.stop()
-            NSLog("[rubai] stopped, samples=\(samples.count) (\(Double(samples.count)/16000.0)s)")
-            overlay.show("Matnga o'girilmoqda…", recording: false)
-            Whisper.shared.transcribe(samples) { [weak self] text in
-                NSLog("[rubai] transcription natija: '\(text)' (uzunlik=\(text.count))")
-                self?.overlay.hide()
-                Inserter.insert(text)
-                self?.scheduleIdleUnload()
+        NSLog("[rubai] toggle fired")
+        holdTimer?.invalidate()
+        switch phase {
+        case .idle: begin(held: false)
+        case .starting, .recording:
+            if held { held = false } else { stop() }   // bosib turib D bosildi: qo'lsiz davom etadi
+        case .finishing: break
+        }
+    }
+
+    private func begin(held: Bool) {
+        phase = .starting
+        self.held = held
+        stopRequested = false
+        idleTimer?.invalidate()
+        live = LiveText()
+        typist.reset()
+        canType = AXIsProcessTrusted()
+        Engine.shared.begin { [weak self] committed, open in
+            guard let self = self, self.phase != .idle else { return }
+            self.live.update(committed: committed, open: open)
+            self.typeLive()
+        }
+        rec.onChunk = { Engine.shared.push($0) }
+        rec.start { [weak self] ok in
+            guard let self = self else { return }
+            NSLog("[rubai] record start ok=\(ok)")
+            guard ok else {
+                self.phase = .idle
+                self.held = false
+                Engine.shared.finish { _ in }
+                self.flash("Mikrofon ochilmadi (ruxsat?)")
+                return
             }
-        } else {
-            rec.start { [weak self] ok in
-                NSLog("[rubai] record start ok=\(ok)")
-                self?.overlay.show(ok ? "Yozilmoqda… (yana ⌃⌥D)" : "Mikrofonga ruxsat yo'q",
-                                   recording: ok)
-                if !ok { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self?.overlay.hide() } }
-            }
+            self.phase = .recording
+            self.showRecording()
+            if self.stopRequested { self.stop() }
+        }
+    }
+
+    private func stop() {
+        guard phase == .recording else { stopRequested = true; return }
+        phase = .finishing
+        held = false
+        show("Yakunlanmoqda…", recording: false)
+        rec.stop { [weak self] in
+            Engine.shared.finish { words in self?.finished(words) }
+        }
+    }
+
+    private func finished(_ words: [String]?) {
+        phase = .idle
+        scheduleIdleUnload()
+        NSLog("[rubai] natija: so'zlar=\(words?.count ?? -1)")
+        guard let words = words else { flash("Model ochilmadi (setup.sh)"); return }
+        live.finish(words)
+        if words.isEmpty { typeLive(); flash("Nutq eshitilmadi"); return }
+        if canType {
+            typeLive()
+            typist.finish()
+            overlay.hide()
+        } else {                                   // ruxsat yo'q — matn yo'qolmasin
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            pb.setString(words.map(Alphabet.current.apply).joined(separator: " "), forType: .string)
+            flash("Ruxsat yo'q — ⌘V bosing", seconds: 4)
         }
     }
 
     private func scheduleIdleUnload() {
         idleTimer?.invalidate()
         idleTimer = Timer.scheduledTimer(withTimeInterval: 180, repeats: false) { _ in
-            Whisper.shared.unload()   // 3 daqiqa ishlatilmasa RAM bo'shaydi
+            Engine.shared.unload()   // 3 daqiqa ishlatilmasa RAM bo'shaydi
         }
     }
 
-    @objc private func quit() { rubai_unload(); NSApp.terminate(nil) }
-    func applicationWillTerminate(_ n: Notification) { rubai_unload() }
+    @objc private func quit() { NSApp.terminate(nil) }
+    func applicationWillTerminate(_ n: Notification) { Engine.shared.unloadAndWait() }
 }
 
-let app = NSApplication.shared
-let delegate = AppDelegate()
-app.delegate = delegate
-app.run()
+@main
+enum Main {
+    private static let delegate = AppDelegate()
+    static func main() {
+        let app = NSApplication.shared
+        app.delegate = delegate
+        app.run()
+    }
+}

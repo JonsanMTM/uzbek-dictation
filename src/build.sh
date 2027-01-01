@@ -1,39 +1,21 @@
 #!/bin/bash
 # RubaiSTT Dictation — native macOS ilovasini build qiladi.
-# whisper.cpp statik kutubxonalari $ROOT/whisper.cpp/build-static da bo'lishi kerak
-# (setup.sh buni avtomatik tayyorlaydi).
+# TinyASR statik kutubxonasi tayyor holda: vendor/tinyasr/libtinyasr.a
 set -e
 SRC="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SRC/.." && pwd)"
-WC="$ROOT/whisper.cpp"
-LIB="$WC/build-static"
+LIB="$ROOT/vendor/tinyasr"
 APP="$HOME/Applications/RubaiSTT Dictation.app"
 
-if [ ! -f "$LIB/src/libwhisper.a" ]; then
-    echo "Xato: whisper.cpp statik kutubxonalari topilmadi. Avval setup.sh ni ishga tushiring." >&2
-    exit 1
-fi
-
-echo "[1/4] C bridge..."
-clang -c "$SRC/whisper_bridge.c" -o "$SRC/whisper_bridge.o" -O2 \
-    -I"$WC/include" -I"$WC/ggml/include"
-
-echo "[2/4] Swift kompilyatsiya + linking..."
-swiftc -O "$SRC/dictate.swift" "$SRC/whisper_bridge.o" \
-    -import-objc-header "$SRC/Bridging.h" \
-    "$LIB/src/libwhisper.a" \
-    "$LIB/ggml/src/libggml.a" \
-    "$LIB/ggml/src/libggml-base.a" \
-    -Xlinker -force_load -Xlinker "$LIB/ggml/src/libggml-cpu.a" \
-    -Xlinker -force_load -Xlinker "$LIB/ggml/src/ggml-metal/libggml-metal.a" \
-    -framework Metal -framework MetalKit -framework Foundation \
-    -framework Accelerate -framework AVFoundation -framework AppKit \
-    -framework QuartzCore -framework CoreGraphics \
-    -framework Carbon -framework ApplicationServices \
-    -lc++ \
+echo "[1/3] Swift kompilyatsiya + linking..."
+swiftc -O -parse-as-library "$SRC/engine.swift" "$SRC/dictate.swift" \
+    -import-objc-header "$SRC/Bridging.h" -I"$LIB" -Xcc -I"$LIB" \
+    "$LIB/libtinyasr.a" \
+    -framework Foundation -framework AVFoundation -framework AppKit \
+    -framework CoreGraphics -framework Carbon -framework ApplicationServices \
     -o "$SRC/RubaiSTTDictation"
 
-echo "[3/4] .app bundle..."
+echo "[2/3] .app bundle..."
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$SRC/RubaiSTTDictation" "$APP/Contents/MacOS/RubaiSTTDictation"
@@ -61,7 +43,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-echo "[4/4] Ad-hoc imzolash..."
+echo "[3/3] Ad-hoc imzolash..."
 xattr -cr "$APP" 2>/dev/null || true
 codesign --force --deep --sign - --entitlements "$SRC/entitlements.plist" "$APP" 2>/dev/null \
     || codesign --force --deep --sign - "$APP"
