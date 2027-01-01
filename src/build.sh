@@ -5,10 +5,10 @@ set -e
 SRC="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SRC/.." && pwd)"
 LIB="$ROOT/vendor/tinyasr"
-APP="$HOME/Applications/RubaiSTT Dictation.app"
+APP="${1:-$HOME/Applications/RubaiSTT Dictation.app}"   # ixtiyoriy: boshqa joyga yig'ish
 
 echo "[1/3] Swift kompilyatsiya + linking..."
-swiftc -O -parse-as-library "$SRC/engine.swift" "$SRC/dictate.swift" \
+swiftc -O -target arm64-apple-macosx13.0 -parse-as-library "$SRC/engine.swift" "$SRC/dictate.swift" \
     -import-objc-header "$SRC/Bridging.h" -I"$LIB" -Xcc -I"$LIB" \
     "$LIB/libtinyasr.a" \
     -framework Foundation -framework AVFoundation -framework AppKit \
@@ -19,6 +19,8 @@ echo "[2/3] .app bundle..."
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$SRC/RubaiSTTDictation" "$APP/Contents/MacOS/RubaiSTTDictation"
+cp "$LIB/LICENSE" "$APP/Contents/Resources/TinyASR-LICENSE"
+cp "$ROOT/vendor/silero-vad-LICENSE" "$APP/Contents/Resources/"
 cp "$ROOT/assets/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 
 cat > "$APP/Contents/Info.plist" <<'PLIST'
@@ -29,8 +31,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleName</key><string>RubaiSTT Dictation</string>
     <key>CFBundleDisplayName</key><string>RubaiSTT Dictation</string>
     <key>CFBundleIdentifier</key><string>com.rubaistt.dictation</string>
-    <key>CFBundleVersion</key><string>1.0</string>
-    <key>CFBundleShortVersionString</key><string>1.0</string>
+    <key>CFBundleVersion</key><string>2.0</string>
+    <key>CFBundleShortVersionString</key><string>2.0</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleExecutable</key><string>RubaiSTTDictation</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
