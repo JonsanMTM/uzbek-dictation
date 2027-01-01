@@ -19,18 +19,19 @@ macOS'ning o'rnatilgan diktovkasi kabi, lekin **o'zbek tili uchun maxsus**, **bu
 ## 📋 Talablar / Requirements
 
 - macOS 13+ (**Apple Silicon** — M1/M2/M3/M4/M5)
-- Xcode Command Line Tools (`xcode-select --install`)
 - ~50 MB disk
 
 ## 🚀 O'rnatish / Install
 
+Terminal'ga shu bitta buyruqni yozing (Xcode, Homebrew yoki git kerak emas):
+
 ```bash
-git clone https://github.com/JonsanMTM/uzbek-dictation.git
-cd uzbek-dictation
-./setup.sh
+curl -fsSL https://raw.githubusercontent.com/JonsanMTM/uzbek-dictation/main/setup.sh | bash
 ```
 
-`setup.sh` avtomatik: modelni yuklaydi → ilovani build qilib o'rnatadi → login'da avto-ishga tushishni sozlaydi.
+U tayyor ilova va modelni yuklab tekshiradi, o'rnatadi, ishga tushiradi va login'da avto-ishga tushishni sozlaydi. Yangilash uchun ham shu buyruq.
+
+Manbadan yig'ish (ishlab chiquvchilar uchun, `xcode-select --install` kerak): reponi klonlab, `./setup.sh --build`. Yangi versiya chiqarish: `scripts/release.sh`.
 
 ### Oxirgi qadam — Accessibility ruxsati
 
@@ -53,7 +54,7 @@ Alifboni **⌃⌥A** yoki menyu-bardagi 🎙️ ikonadan almashtiring. Yozish pa
 
 ## ⚠️ Eslatma / Notes
 
-- Ilova **ad-hoc imzolangan** (Apple Developer sertifikati yo'q). Shuning uchun manbadan build qilinadi — `setup.sh` lokal build qiladi, Gatekeeper bloklamaydi.
+- Ilova **ad-hoc imzolangan** (Apple Developer sertifikati yo'q). Shuning uchun yangi versiyaga o'tganda Accessibility ruxsatini yangilash kerak bo'lishi mumkin. Brauzerdan yuklangan zip'ni Gatekeeper bloklashi mumkin — yuqoridagi buyruqdan foydalaning.
 - Faqat **Apple Silicon** (kutubxona arm64 uchun yig'ilgan). Intel Mac'lar sinalmagan.
 
 ## 🛠 Texnik tafsilotlar
